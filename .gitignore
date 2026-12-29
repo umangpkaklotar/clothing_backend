@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment variables & secrets (keep .env.example only)
+.env
+.env.*
+!.env.example
+
+# Large AI model weights (download/restore locally or store outside Git)
+*.safetensors
+*.pt
+*.pth
+*.onnx
+*.bin
+*.ckpt
+weights/
+FASHN_VTON_1_5_Model/
+
+# Runtime user uploads, try-on results, and logs
+uploads/
+logs/
+*.log
+
+# Cache
+.cache/
+huggingface_cache/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

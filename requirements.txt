@@ -1,0 +1,31 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.7.0
+pydantic-settings>=2.2.0
+email-validator>=2.1.0
+pymongo>=4.6.0
+PyJWT>=2.8.0
+argon2-cffi>=23.1.0
+passlib[bcrypt]>=1.7.4
+bcrypt>=4.1.0
+python-multipart>=0.0.9
+python-dotenv>=1.0.1
+pillow>=10.0.0
+numpy>=1.26.0
+opencv-python>=4.8.0
+pandas>=2.2.0
+openpyxl>=3.1.0
+safetensors>=0.4.0
+huggingface_hub>=0.20.0
+einops>=0.7.0
+tqdm>=4.65.0
+matplotlib>=3.7.0
+fashn-human-parser>=0.1.1
+cloudinary>=1.39.0
+gradio_client>=1.4.0,<3.0.0
+httpx>=0.27.0
+pytest>=8.0.0
+# Install PyTorch (CUDA or CPU) separately so an existing CUDA build is not overwritten.
+# Install ONNX Runtime (onnxruntime-gpu on CUDA systems, onnxruntime on CPU-only systems).
+# Install local FASHN VTON v1.5 package in editable mode:
+#   pip install --no-deps -e ./fashn-vton-1.5
