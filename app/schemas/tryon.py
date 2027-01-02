@@ -18,22 +18,29 @@ class ModelStatusResponse(BaseModel):
     weights_present: bool
     dwpose_present: bool
     human_parser_ready: bool
+    supports_generation: bool = False
+    model_architecture: Optional[str] = None
+    model_classes: List[str] = []
     gpu_name: Optional[str] = None
     gpu_memory_allocated_mb: Optional[float] = None
     gpu_memory_reserved_mb: Optional[float] = None
     gpu_memory_total_mb: Optional[float] = None
     queue_size: int = 0
     active_jobs: int = 0
+    quota_exhausted: bool = False
+    monthly_budget_usd: Optional[float] = None
+    monthly_spend_usd: Optional[float] = None
+    remaining_budget_usd: Optional[float] = None
     availability_message: str
     error: Optional[str] = None
 
 
 class TryOnGenerateResponse(BaseModel):
     job_id: str
-    status: Literal["Queued", "Processing", "Generating outfit", "Completed", "Failed"]
+    status: Literal["Queued", "Processing", "Generating outfit", "Completed", "Failed", "Cancelled"]
     stage_message: str
     product_id: str
-    vton_category: Literal["tops", "bottoms", "one-pieces"]
+    vton_category: str
     garment_photo_type: Literal["model", "flat-lay"]
     mode: Literal["fast", "quality"]
     num_timesteps: int
@@ -44,9 +51,15 @@ class TryOnJobStatusResponse(BaseModel):
     job_id: str
     product_id: str
     product_name: str
-    status: Literal["Queued", "Processing", "Generating outfit", "Completed", "Failed"]
+    status: Literal["Queued", "Processing", "Generating outfit", "Completed", "Failed", "Cancelled"]
     stage_message: str
     progress_percent: Optional[int] = None
+    current_step: Optional[int] = None
+    total_steps: Optional[int] = None
+    cancelled: bool = False
+    started_at: Optional[datetime] = None
+    last_heartbeat_at: Optional[datetime] = None
+    elapsed_seconds: Optional[float] = None
     vton_category: str
     garment_photo_type: str
     mode: str

@@ -15,15 +15,18 @@ env/
 .env.*
 !.env.example
 
-# Large AI model weights (download/restore locally or store outside Git)
+# Large AI model weights & local model bundles (keep local only, never push to Git)
 *.safetensors
 *.pt
 *.pth
 *.onnx
 *.bin
 *.ckpt
+best.pt
 weights/
+fashn-vton-1.5/
 FASHN_VTON_1_5_Model/
+model_version.txt
 
 # Runtime user uploads, try-on results, and logs
 uploads/

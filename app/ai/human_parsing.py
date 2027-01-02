@@ -49,9 +49,8 @@ class HumanParsingService:
 
     def _ensure_model(self) -> Any:
         if self._hp_model is None:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-            logger.info("Initializing FashnHumanParser on device=%s", device)
-            self._hp_model = FashnHumanParser(device=device)
+            logger.info("Initializing FashnHumanParser on device=cpu")
+            self._hp_model = FashnHumanParser(device="cpu")
         return self._hp_model
 
     def parse(self, rgb_np: np.ndarray) -> HumanParsingResult:

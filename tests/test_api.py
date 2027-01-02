@@ -487,101 +487,201 @@ def test_multi_vendor_end_to_end_flow(client: TestClient, monkeypatch):
 
 
 def test_tryon_consent_and_job_ownership(client: TestClient, monkeypatch):
-    login = client.post("/api/auth/login", json={"email": "riya@example.com", "password": "CustomerPass#1"})
-    cust_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
-    product_id = client.get("/api/products").json()["items"][0]["id"]
+    settings = get_settings()
+    orig_provider = settings.AI_PROVIDER
+    orig_url = settings.MODAL_TRYON_URL
+    orig_tok = settings.MODAL_API_TOKEN
+    orig_limit = settings.TRYON_RATE_LIMIT_REQUESTS
 
-    orig_loaded = model_manager.loaded
-    orig_provider = model_manager.provider
+    settings.AI_PROVIDER = "modal"
+    settings.MODAL_TRYON_URL = "https://mock-modal.modal.run"
+    settings.MODAL_API_TOKEN = "modal_test_secret_token"
+    settings.TRYON_RATE_LIMIT_REQUESTS = 3
+
     try:
-        model_manager.provider = "huggingface"
-        model_manager.loaded = True
+        health_res = client.get("/health")
+        assert health_res.status_code == 200
+        assert health_res.json()["status"] == "ok"
 
-        # Missing consent rejected
-        no_consent = client.post(
-            "/api/tryon/generate",
-            headers=cust_headers,
-            data={"product_id": product_id, "mode": "fast", "seed": "42", "remote_consent": "false"},
-            files={"person_image": ("me.png", _png_bytes(), "image/png")},
+        login = client.post("/api/auth/login", json={"email": "riya@example.com", "password": "CustomerPass#1"})
+        cust_headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        rate_limiter._buckets.clear()
+
+        model_manager.load_at_startup()
+        st_res = client.get("/api/model/status")
+        assert st_res.status_code == 200
+        st_json = st_res.json()
+        assert st_json["provider"] == "modal"
+        assert st_json["device"] == "modal-t4"
+        assert "modal_test_secret_token" not in st_res.text
+
+        # Mock Modal HTTP client so no model runs locally on this laptop
+        from app.ai.modal_tryon import modal_tryon_client
+
+        monkeypatch.setattr(
+            modal_tryon_client,
+            "predict",
+            lambda **kwargs: (Image.fromarray(np.full((320, 256, 3), 175, dtype=np.uint8)), "tops", 12.5),
         )
-        assert no_consent.status_code == 400
 
-        def fake_run_inference(**kwargs):
-            out = Image.fromarray(np.full((400, 320, 3), 180, dtype=np.uint8))
-            return TryOnExecutionOutput(
-                final_image=out,
-                raw_generated_image=out,
-                warnings=[],
-                preservation_metrics={"face_detected": True, "face_mae": 0.0, "provider": "huggingface"},
-                duration_seconds=0.1,
-            )
+        # 1. Direct POST /try-on returns job_id, keeps zero files on disk, serves PNG
+        from app.services.storage_service import storage_service
 
-        monkeypatch.setattr(virtual_tryon_engine, "run_inference", fake_run_inference)
+        before_persons = set(storage_service.persons_dir.iterdir()) if storage_service.persons_dir.exists() else set()
+        direct_res = client.post(
+            "/try-on",
+            headers=cust_headers,
+            data={"category": "auto", "photo_type": "flat-lay", "num_timesteps": "20", "seed": "42"},
+            files={
+                "person": ("person.png", _png_bytes(), "image/png"),
+                "garment": ("garment.png", _png_bytes(), "image/png"),
+            },
+        )
+        assert direct_res.status_code == 202
+        job_id = direct_res.json()["job_id"]
+
+        poll = None
+        for _ in range(40):
+            poll = client.get(f"/try-on/jobs/{job_id}", headers=cust_headers)
+            assert poll.status_code == 200
+            if poll.json()["status"] in ("Completed", "Failed", "Cancelled"):
+                break
+            time.sleep(0.1)
+
+        assert poll is not None
+        body = poll.json()
+        assert body["status"] == "Completed"
+        assert body["preservation_metrics"]["provider"] == "modal"
+        assert body["preservation_metrics"]["detected_category"] == "tops"
+
+        png_res = client.get(f"/try-on/result/{job_id}", headers=cust_headers)
+        assert png_res.status_code == 200
+        assert png_res.headers["content-type"].startswith("image/png")
+
+        after_persons = set(storage_service.persons_dir.iterdir()) if storage_service.persons_dir.exists() else set()
+        assert after_persons == before_persons
+
+        # 2. Enforce 10 MB upload limit
+        oversized = b"0" * (10 * 1024 * 1024 + 10)
+        too_big = client.post(
+            "/try-on",
+            headers=cust_headers,
+            data={"category": "tops", "photo_type": "flat-lay"},
+            files={
+                "person": ("huge.png", oversized, "image/png"),
+                "garment": ("garment.png", _png_bytes(), "image/png"),
+            },
+        )
+        assert too_big.status_code == 413
+
+        # 3. Cancel active job + per-user rate limit (max 3 requests in window)
+        import threading
+        from app.ai.model_loader import TryOnCancelledError
+
+        gate = threading.Event()
+
+        orig_run_inference = virtual_tryon_engine.run_inference
+
+        def slow_run(**kwargs):
+            for _ in range(40):
+                if kwargs.get("cancel_check") and kwargs["cancel_check"]():
+                    raise TryOnCancelledError("Cancelled in test")
+                if gate.is_set():
+                    break
+                time.sleep(0.05)
+            out = Image.fromarray(np.full((320, 256, 3), 175, dtype=np.uint8))
+            return TryOnExecutionOutput(final_image=out, raw_generated_image=out, duration_seconds=0.1)
+
+        monkeypatch.setattr(virtual_tryon_engine, "run_inference", slow_run)
+        product_id = client.get("/api/products").json()["items"][0]["id"]
         monkeypatch.setattr(
             "app.services.tryon_service._load_product_garment_image",
-            lambda ref, max_dim=1024: Image.new("RGB", (320, 400), (90, 100, 110)),
+            lambda ref, max_dim=1024: Image.new("RGB", (256, 320), (90, 100, 110)),
         )
-
-        gen = client.post(
+        slow_res = client.post(
             "/api/tryon/generate",
             headers=cust_headers,
-            data={"product_id": product_id, "mode": "fast", "seed": "77", "remote_consent": "true"},
-            files={"person_image": ("me.png", _png_bytes(), "image/png")},
+            data={"product_id": product_id, "mode": "fast", "seed": "99"},
+            files={"person_image": ("me2.png", _png_bytes(), "image/png")},
         )
-        assert gen.status_code == 202
-        job_id = gen.json()["job_id"]
+        assert slow_res.status_code == 202
+        slow_id = slow_res.json()["job_id"]
 
-        for _ in range(30):
-            poll = client.get(f"/api/tryon/jobs/{job_id}", headers=cust_headers)
-            assert poll.status_code == 200
-            if poll.json()["status"] in ("Completed", "Failed"):
+        cancel_res = client.post(f"/api/tryon/jobs/{slow_id}/cancel", headers=cust_headers)
+        assert cancel_res.status_code == 200
+        for _ in range(40):
+            cp = client.get(f"/api/tryon/jobs/{slow_id}", headers=cust_headers)
+            if cp.json()["status"] in ("Cancelled", "Failed", "Completed"):
                 break
             time.sleep(0.1)
+        gate.set()
+        assert cp.json()["status"] == "Cancelled"
 
-        assert poll.json()["status"] == "Completed"
-        assert client.get(f"/api/tryon/result/{job_id}", headers=cust_headers).status_code == 200
-
-        # Ensure /api/model/status never exposes HF_TOKEN even if configured
-        settings = get_settings()
-        orig_tok = settings.HF_TOKEN
-        try:
-            settings.HF_TOKEN = "hf_super_secret_should_never_leak"
-            st_res = client.get("/api/model/status")
-            assert st_res.status_code == 200
-            assert "hf_super_secret_should_never_leak" not in st_res.text
-            assert st_res.json()["hf_token_configured"] is True
-        finally:
-            settings.HF_TOKEN = orig_tok
-
-        # Quota-exhausted failures report categorized error_code without auto-retrying
-        from app.ai.remote_tryon import RemoteTryOnError
-
-        calls = {"count": 0}
-
-        def fake_quota_fail(**kwargs):
-            calls["count"] += 1
-            raise RemoteTryOnError(
-                "Hugging Face ZeroGPU quota has been exhausted for now.",
-                code="quota_exhausted",
-            )
-
-        monkeypatch.setattr(virtual_tryon_engine, "run_inference", fake_quota_fail)
-        gen_quota = client.post(
-            "/api/tryon/generate",
+        # Exceed per-user rate limit on next call (3 already consumed: direct, oversized? oversized runs after rate limit check)
+        rate_limited = client.post(
+            "/try-on",
             headers=cust_headers,
-            data={"product_id": product_id, "mode": "fast", "seed": "88", "remote_consent": "true"},
-            files={"person_image": ("me.png", _png_bytes(), "image/png")},
+            data={"category": "auto", "photo_type": "flat-lay"},
+            files={
+                "person": ("person.png", _png_bytes(), "image/png"),
+                "garment": ("garment.png", _png_bytes(), "image/png"),
+            },
         )
-        assert gen_quota.status_code == 202
-        q_job_id = gen_quota.json()["job_id"]
-        for _ in range(30):
-            q_poll = client.get(f"/api/tryon/jobs/{q_job_id}", headers=cust_headers)
-            if q_poll.json()["status"] in ("Completed", "Failed"):
+        assert rate_limited.status_code == 429
+
+        # 4. Monthly $25 budget cap locks quota and keeps /health operational
+        from datetime import datetime, timezone
+        from app.ai.modal_tryon import ModalTryOnError
+
+        rate_limiter._buckets.clear()
+        settings.TRYON_RATE_LIMIT_REQUESTS = 20
+        monkeypatch.setattr(virtual_tryon_engine, "run_inference", orig_run_inference)
+
+        def quota_fail(**kwargs):
+            raise ModalTryOnError("Monthly AI quota exhausted", code="quota_exhausted")
+
+        monkeypatch.setattr(modal_tryon_client, "predict", quota_fail)
+        q_res = client.post(
+            "/try-on",
+            headers=cust_headers,
+            data={"category": "auto", "photo_type": "flat-lay"},
+            files={
+                "person": ("person.png", _png_bytes(), "image/png"),
+                "garment": ("garment.png", _png_bytes(), "image/png"),
+            },
+        )
+        assert q_res.status_code == 202
+        q_job_id = q_res.json()["job_id"]
+        q_poll = None
+        for _ in range(40):
+            q_poll = client.get(f"/try-on/jobs/{q_job_id}", headers=cust_headers)
+            if q_poll.json()["status"] in ("Completed", "Failed", "Cancelled"):
                 break
             time.sleep(0.1)
+        assert q_poll is not None
         assert q_poll.json()["status"] == "Failed"
-        assert q_poll.json()["error_code"] == "quota_exhausted"
-        assert calls["count"] == 1
+        assert q_poll.json()["error"] == "Monthly AI quota exhausted"
+
+        status_after = client.get("/api/model/status").json()
+        assert status_after["quota_exhausted"] is True
+        assert status_after["loaded"] is False
+        assert status_after["availability_message"] == "Monthly AI quota exhausted"
+
+        blocked = client.post(
+            "/try-on",
+            headers=cust_headers,
+            data={"category": "auto", "photo_type": "flat-lay"},
+            files={
+                "person": ("person.png", _png_bytes(), "image/png"),
+                "garment": ("garment.png", _png_bytes(), "image/png"),
+            },
+        )
+        assert blocked.status_code == 429
+        assert blocked.json()["detail"] == "Monthly AI quota exhausted"
+        assert client.get("/health").status_code == 200
     finally:
-        model_manager.loaded = orig_loaded
-        model_manager.provider = orig_provider
+        settings.AI_PROVIDER = orig_provider
+        settings.MODAL_TRYON_URL = orig_url
+        settings.MODAL_API_TOKEN = orig_tok
+        settings.TRYON_RATE_LIMIT_REQUESTS = orig_limit
+        model_manager.load_at_startup()

@@ -37,19 +37,29 @@ class Settings(BaseSettings):
     BREVO_SENDER_NAME: str = "AI Clothing Marketplace"
     OTP_EXPIRY_MINUTES: int = 5
 
-    MODEL_WEIGHTS_PATH: str = "FASHN_VTON_1_5_Model/weights"
-    MODEL_DEVICE: str = "cuda"
+    MODEL_WEIGHTS_PATH: str = "fashn-vton-1.5/weights"
+    BEST_MODEL_PATH: str = "fashn-vton-1.5/best.pt"
+    MODEL_DEVICE: str = "cpu"
 
-    AI_PROVIDER: str = "local"
+    AI_PROVIDER: str = "modal"
+    MODAL_TRYON_URL: Optional[str] = None
+    MODAL_API_TOKEN: Optional[str] = None
+    MODAL_MONTHLY_BUDGET_USD: float = 25.0
+    MODAL_MAX_OUT_OF_POCKET_USD: float = 0.0
+    MODAL_T4_USD_PER_SECOND: float = 0.00018
+    MODAL_ESTIMATED_COLD_OVERHEAD_USD: float = 0.015
     HF_TOKEN: Optional[str] = None
     HF_SPACE_ID: str = "fashn-ai/fashn-vton-1.5"
 
     DEFAULT_INFERENCE_STEPS: int = 20
     QUALITY_INFERENCE_STEPS: int = 30
     MAX_IMAGE_SIZE: int = 1024
-    MAX_UPLOAD_SIZE_MB: int = 20
+    MAX_UPLOAD_SIZE_MB: int = 10
     MAX_CONCURRENT_INFERENCE: int = 1
-    INFERENCE_TIMEOUT_SECONDS: int = 180
+    INFERENCE_TIMEOUT_SECONDS: int = 600
+    MIN_REQUIRED_FREE_RAM_GB: float = 1.2
+    TRYON_RATE_LIMIT_REQUESTS: int = 5
+    TRYON_RATE_LIMIT_WINDOW_SECONDS: int = 3600
     TEMP_IMAGE_RETENTION_HOURS: int = 24
 
     FRONTEND_URL: str = "http://localhost:5173"
@@ -93,6 +103,22 @@ class Settings(BaseSettings):
         return (BACKEND_DIR / "fashn-vton-1.5").resolve()
 
     @property
+    def resolved_best_model_path(self) -> Path:
+        """Resolve BEST_MODEL_PATH relative to backend_dir."""
+        raw = Path(self.BEST_MODEL_PATH)
+        candidate = raw if raw.is_absolute() else (BACKEND_DIR / raw)
+        if candidate.is_file():
+            return candidate.resolve()
+        fallbacks = [
+            BACKEND_DIR / "fashn-vton-1.5" / "best.pt",
+            BACKEND_DIR / "best.pt",
+        ]
+        for fb in fallbacks:
+            if fb.is_file():
+                return fb.resolve()
+        return candidate.resolve()
+
+    @property
     def uploads_dir(self) -> Path:
         return BACKEND_DIR / "uploads"
 
@@ -102,8 +128,10 @@ class Settings(BaseSettings):
 
     @property
     def ai_provider(self) -> str:
-        val = (self.AI_PROVIDER or "local").strip().lower()
-        return "huggingface" if val in {"huggingface", "hf", "zerogpu", "remote"} else "local"
+        val = (self.AI_PROVIDER or "modal").strip().lower()
+        if val == "local":
+            return "local"
+        return "modal"
 
     @property
     def cloudinary_enabled(self) -> bool:

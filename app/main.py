@@ -34,6 +34,21 @@ async def lifespan(_app: FastAPI):
         logger.info("Cleaned up %d expired temporary person images", removed)
 
     if db_manager.connect() and db_manager.db is not None:
+        from datetime import datetime, timezone
+
+        now = datetime.now(timezone.utc)
+        db_manager.db["tryon_jobs"].update_many(
+            {"status": {"$in": ["Queued", "Processing", "Generating outfit"]}},
+            {
+                "$set": {
+                    "status": "Failed",
+                    "stage_message": "Interrupted by server restart",
+                    "error": "Job was interrupted by a backend server restart.",
+                    "updated_at": now,
+                    "completed_at": now,
+                }
+            },
+        )
         ensure_default_categories(db_manager.db)
         ensure_initial_super_admin(db_manager.db)
 
@@ -68,20 +83,18 @@ async def add_security_headers(request: Request, call_next):
     return response
 
 
-allowed_origins = [
-    settings.FRONTEND_URL,
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:4173",
-    "http://127.0.0.1:4173",
-]
+allowed_origins = list(dict.fromkeys([settings.FRONTEND_URL]))
+if settings.APP_ENV.lower() == "development":
+    for dev_origin in ("http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173", "http://127.0.0.1:4173"):
+        if dev_origin not in allowed_origins:
+            allowed_origins.append(dev_origin)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(dict.fromkeys(allowed_origins)),
+    allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Requested-With"],
 )
 
 storage_service.ensure_directories()
@@ -106,11 +119,13 @@ app.include_router(bulk_upload.router)
 app.include_router(admin.router)
 app.include_router(products.router)
 app.include_router(tryon.router)
+app.include_router(tryon.direct_router)
 app.include_router(cart.router)
 app.include_router(wishlist.router)
 app.include_router(orders.router)
 
 
+@app.get("/health", tags=["System"])
 @app.get("/api/health", tags=["System"])
 def health_check() -> Dict[str, Any]:
     return {

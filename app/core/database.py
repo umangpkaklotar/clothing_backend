@@ -103,11 +103,12 @@ class DatabaseManager:
             self.db["refresh_tokens"].create_index([("user_id", ASCENDING)])
             self.db["refresh_tokens"].create_index([("expires_at", ASCENDING)], expireAfterSeconds=0)
 
-            # tryon_jobs & tryon_history
+            # tryon_jobs & tryon_history & ai_usage_monthly
             self.db["tryon_jobs"].create_index([("job_id", ASCENDING)], unique=True)
             self.db["tryon_jobs"].create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
             self.db["tryon_history"].create_index([("id", ASCENDING)], unique=True)
             self.db["tryon_history"].create_index([("user_id", ASCENDING), ("created_at", DESCENDING)])
+            self.db["ai_usage_monthly"].create_index([("month", ASCENDING)], unique=True)
 
             # bulk_imports, notifications, audit_logs, platform_settings
             self.db["bulk_imports"].create_index([("job_id", ASCENDING)], unique=True)
